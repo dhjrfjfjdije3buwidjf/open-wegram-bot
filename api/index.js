@@ -16,7 +16,13 @@ export default async function handler(req, res) {
 
     const config = {
         prefix: process.env.PREFIX || 'public',
-        secretToken: process.env.SECRET_TOKEN || ''
+        secretToken: process.env.SECRET_TOKEN || '',
+        blacklist: process.env.BLACKLIST || '',
+        verifyEnabled: String(process.env.VERIFY_ENABLED ?? 'true').toLowerCase() !== 'false',
+        verifyTtlHours: process.env.VERIFY_TTL_HOURS,
+        rateLimitMax: process.env.RATE_LIMIT_MAX,
+        rateLimitWindow: process.env.RATE_LIMIT_WINDOW,
+        globalRateLimitMax: process.env.GLOBAL_RATE_LIMIT_MAX
     };
 
     const response = await handleRequest(request, config);

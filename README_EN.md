@@ -223,6 +223,27 @@ If you want to uninstall the Bot, visit the following URL (replace with your par
 https://your-worker-url/YOUR_PREFIX/uninstall/BOT_API_TOKEN
 ```
 
+## 🛡️ Anti-Spam Protection
+
+The project includes lightweight anti-spam protection: a blacklist, rate limiting, and a "click the button" human verification. Everything is configured via environment variables, with no database required:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BLACKLIST` | empty | Comma/space/semicolon separated UID list, e.g. `123456,789012` |
+| `VERIFY_ENABLED` | `true` | Enable human verification; set to `false` to disable |
+| `VERIFY_TTL_HOURS` | `24` | How long a passed verification stays valid (hours) |
+| `RATE_LIMIT_MAX` | `10` | Max messages per user within the rate limit window; `0` disables |
+| `RATE_LIMIT_WINDOW` | `60` | Rate limit window length in seconds |
+| `GLOBAL_RATE_LIMIT_MAX` | `200` | Max messages handled globally per window; `0` disables |
+
+Verification flow: a first-time user receives a prompt with a "✅ I'm human" button. After clicking it, their messages are forwarded to you normally. Messages from unverified or blacklisted users are dropped.
+
+> [!NOTE]
+> Verification and rate limit state prefer the Cloudflare Cache API and fall back to in-memory storage on other platforms. This is best-effort protection: on cold starts or across different worker instances, a user may need to click the verification button again.
+
+> [!IMPORTANT]
+> After upgrading to this version, please re-run the `install` URL to re-register your bot so Telegram delivers button callbacks (`callback_query`).
+
 ## 🔒 Security Notes
 
 > [!IMPORTANT]

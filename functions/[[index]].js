@@ -17,7 +17,13 @@ export default async function onRequest(context) {
 
     const config = {
         prefix: context.env.EDGEONE_PREFIX || 'public',
-        secretToken: context.env.SECRET_TOKEN || ''
+        secretToken: context.env.SECRET_TOKEN || '',
+        blacklist: context.env.BLACKLIST || '',
+        verifyEnabled: String(context.env.VERIFY_ENABLED ?? 'true').toLowerCase() !== 'false',
+        verifyTtlHours: context.env.VERIFY_TTL_HOURS,
+        rateLimitMax: context.env.RATE_LIMIT_MAX,
+        rateLimitWindow: context.env.RATE_LIMIT_WINDOW,
+        globalRateLimitMax: context.env.GLOBAL_RATE_LIMIT_MAX
     };
 
     const response = await handleRequest(request, config);

@@ -3,6 +3,38 @@
  * Shared code between Cloudflare Worker and Vercel deployments
  */
 
+import {createGuard, parseBlacklist} from './guard.js';
+
+// 复用 guard 实例，保证限速计数在同一实例内跨请求生效
+let cachedGuard = null;
+let cachedGuardKey = '';
+
+function getGuard(config) {
+    const options = {
+        blacklist: parseBlacklist(config.blacklist),
+        verifyEnabled: config.verifyEnabled !== false,
+        verifyTtlHours: config.verifyTtlHours || 24,
+        rateLimitMax: config.rateLimitMax,
+        rateLimitWindow: config.rateLimitWindow,
+        globalRateLimitMax: config.globalRateLimitMax,
+        signingSecret: config.secretToken
+    };
+    const key = JSON.stringify({
+        blacklist: config.blacklist || '',
+        verifyEnabled: config.verifyEnabled !== false,
+        verifyTtlHours: config.verifyTtlHours || 24,
+        rateLimitMax: config.rateLimitMax,
+        rateLimitWindow: config.rateLimitWindow,
+        globalRateLimitMax: config.globalRateLimitMax,
+        secretToken: config.secretToken || ''
+    });
+    if (!cachedGuard || cachedGuardKey !== key) {
+        cachedGuard = createGuard(options);
+        cachedGuardKey = key;
+    }
+    return cachedGuard;
+}
+
 export function validateSecretToken(token) {
     return token.length > 15 && /[A-Z]/.test(token) && /[a-z]/.test(token) && /[0-9]/.test(token);
 }
@@ -37,7 +69,7 @@ export async function handleInstall(request, ownerUid, botToken, prefix, secretT
     try {
         const response = await postToTelegramApi(botToken, 'setWebhook', {
             url: webhookUrl,
-            allowed_updates: ['message'],
+            allowed_updates: ['message', 'callback_query'],
             secret_token: secretToken
         });
 
@@ -74,12 +106,56 @@ export async function handleUninstall(botToken, secretToken) {
     }
 }
 
-export async function handleWebhook(request, ownerUid, botToken, secretToken) {
+async function sendVerifyPrompt(botToken, chatId, guard) {
+    const token = await guard.createVerifyToken(chatId);
+    return postToTelegramApi(botToken, 'sendMessage', {
+        chat_id: chatId,
+        text: '为防骚扰，请先点击下方按钮完成验证。',
+        reply_markup: {
+            inline_keyboard: [[{
+                text: '✅ 我是人类',
+                callback_data: token
+            }]]
+        }
+    });
+}
+
+export async function handleWebhook(request, ownerUid, botToken, secretToken, guard) {
     if (secretToken !== request.headers.get('X-Telegram-Bot-Api-Secret-Token')) {
         return new Response('Unauthorized', {status: 401});
     }
 
     const update = await request.json();
+
+    if (update.callback_query) {
+        const callback = update.callback_query;
+        try {
+            const result = await guard.verifyToken(callback.data);
+            if (result.ok) {
+                await guard.markVerified(result.uid);
+                await postToTelegramApi(botToken, 'answerCallbackQuery', {
+                    callback_query_id: callback.id,
+                    text: '验证成功，现在可以发送消息了。'
+                });
+                if (callback.message) {
+                    await postToTelegramApi(botToken, 'editMessageText', {
+                        chat_id: callback.message.chat.id,
+                        message_id: callback.message.message_id,
+                        text: '✅ 验证通过，现在可以发送消息了。'
+                    });
+                }
+            } else {
+                await postToTelegramApi(botToken, 'answerCallbackQuery', {
+                    callback_query_id: callback.id,
+                    text: '验证已失效，请重新发送消息获取新的验证按钮。'
+                });
+            }
+        } catch (error) {
+            console.error('Error handling callback query:', error);
+        }
+        return new Response('OK');
+    }
+
     if (!update.message) {
         return new Response('OK');
     }
@@ -105,12 +181,41 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken) {
             return new Response('OK');
         }
 
-        if ("/start" === message.text) {
+        const sender = message.chat;
+        const senderUid = sender.id.toString();
+
+        // 黑名单用户直接丢弃
+        if (guard.isBlacklisted(senderUid)) {
             return new Response('OK');
         }
 
-        const sender = message.chat;
-        const senderUid = sender.id.toString();
+        // 限速检查
+        const rate = guard.checkRateLimit(senderUid);
+        if (!rate.allowed) {
+            if (rate.reason === 'user' && guard.shouldNotifyRateLimit(senderUid)) {
+                await postToTelegramApi(botToken, 'sendMessage', {
+                    chat_id: sender.id,
+                    text: '消息发送过于频繁，请稍后再试。'
+                });
+            }
+            return new Response('OK');
+        }
+
+        if ("/start" === message.text) {
+            if (!(await guard.isVerified(senderUid)) && guard.shouldPromptVerify(senderUid)) {
+                await sendVerifyPrompt(botToken, sender.id, guard);
+            }
+            return new Response('OK');
+        }
+
+        // 轻量人机验证
+        if (!(await guard.isVerified(senderUid))) {
+            if (guard.shouldPromptVerify(senderUid)) {
+                await sendVerifyPrompt(botToken, sender.id, guard);
+            }
+            return new Response('OK');
+        }
+
         const senderName = sender.username ? `@${sender.username}` : [sender.first_name, sender.last_name].filter(Boolean).join(' ');
 
         const copyMessage = async function (withUrl = false) {
@@ -146,6 +251,7 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken) {
 
 export async function handleRequest(request, config) {
     const {prefix, secretToken} = config;
+    const guard = getGuard(config);
 
     const url = new URL(request.url);
     const path = url.pathname;
@@ -165,7 +271,7 @@ export async function handleRequest(request, config) {
     }
 
     if (match = path.match(WEBHOOK_PATTERN)) {
-        return handleWebhook(request, match[1], match[2], secretToken);
+        return handleWebhook(request, match[1], match[2], secretToken, guard);
     }
 
     return new Response('Not Found', {status: 404});

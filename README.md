@@ -228,6 +228,27 @@ https://open-wegram-bot.username.workers.dev/public/install/123456789/000000000:
 https://your-worker-url/YOUR_PREFIX/uninstall/BOT_API_TOKEN
 ```
 
+## 🛡️ 轻量防护配置（防骚扰）
+
+项目内置轻量防护：黑名单、限速与「点击按钮」人机验证，全部通过环境变量配置，无需数据库：
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `BLACKLIST` | 空 | 黑名单 UID 列表，用逗号/空格/分号分隔，例如 `123456,789012` |
+| `VERIFY_ENABLED` | `true` | 是否开启人机验证，设为 `false` 可关闭 |
+| `VERIFY_TTL_HOURS` | `24` | 验证通过后的有效时长（小时） |
+| `RATE_LIMIT_MAX` | `10` | 单个用户在限速窗口内最多可发送的消息数，设为 `0` 关闭 |
+| `RATE_LIMIT_WINDOW` | `60` | 限速窗口长度（秒） |
+| `GLOBAL_RATE_LIMIT_MAX` | `200` | 全局限速窗口内最多处理的消息数，设为 `0` 关闭 |
+
+验证流程：首次发消息的用户会收到一条带「✅ 我是人类」按钮的提示，点击按钮后验证通过，之后的正常消息才会转发给您；未验证或黑名单用户的消息会被丢弃。
+
+> [!NOTE]
+> 验证与限速状态优先使用 Cloudflare Cache API 存储，其他平台自动降级为内存存储，属于尽力而为的轻量防护；Worker 冷启动或请求落到不同实例时，用户可能需要重新点击一次验证按钮。
+
+> [!IMPORTANT]
+> 更新到本版本后，请重新访问一次 `install` 链接注册机器人，以便 Telegram 推送按钮回调（`callback_query`）事件。
+
 ## 🔒 安全说明
 
 > [!IMPORTANT]

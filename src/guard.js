@@ -9,6 +9,8 @@
  */
 
 const MAX_MEMORY_ENTRIES = 5000;
+// 存储键版本号：升级验证逻辑后递增，让旧的验证/挑战状态立即失效
+const STORE_VERSION = 'v2';
 const DEFAULT_VERIFY_TTL_HOURS = 24;
 const VERIFY_PROMPT_COOLDOWN_MS = 30 * 1000;
 const CHALLENGE_TTL_MS = 10 * 60 * 1000;
@@ -165,7 +167,7 @@ export function createGuard(options = {}) {
         const uidKey = String(uid);
 
         if (rateLimitMax > 0) {
-            const key = `rate:user:${uidKey}`;
+            const key = `rate:${STORE_VERSION}:user:${uidKey}`;
             const raw = await readWindow(key);
             const list = raw.filter(t => now - t < rateLimitWindowMs);
             if (list.length >= rateLimitMax) {
@@ -176,7 +178,7 @@ export function createGuard(options = {}) {
         }
 
         if (globalRateLimitMax > 0) {
-            const key = 'rate:global';
+            const key = `rate:${STORE_VERSION}:global`;
             const raw = await readWindow(key);
             const list = raw.filter(t => now - t < rateLimitWindowMs);
             if (list.length >= globalRateLimitMax) {
@@ -209,12 +211,12 @@ export function createGuard(options = {}) {
 
     async function isVerified(uid) {
         if (!verifyEnabled) return true;
-        const value = await storeGet(`verified:${uid}`);
+        const value = await storeGet(`verified:${STORE_VERSION}:${uid}`);
         return Boolean(value);
     }
 
     async function markVerified(uid) {
-        await storeSet(`verified:${uid}`, '1', verifyTtlMs);
+        await storeSet(`verified:${STORE_VERSION}:${uid}`, '1', verifyTtlMs);
     }
 
     function shouldPromptVerify(uid) {
@@ -234,7 +236,7 @@ export function createGuard(options = {}) {
     async function startChallenge(uid) {
         const challenge = makeChallenge();
         await storeSet(
-            `challenge:${uid}`,
+            `challenge:${STORE_VERSION}:${uid}`,
             JSON.stringify({answer: challenge.answer, expires: Date.now() + CHALLENGE_TTL_MS}),
             CHALLENGE_TTL_MS
         );
@@ -242,12 +244,12 @@ export function createGuard(options = {}) {
     }
 
     async function getChallenge(uid) {
-        const raw = await storeGet(`challenge:${uid}`);
+        const raw = await storeGet(`challenge:${STORE_VERSION}:${uid}`);
         if (!raw) return null;
         try {
             const data = JSON.parse(raw);
             if (!data || !data.answer || data.expires < Date.now()) {
-                await storeDelete(`challenge:${uid}`);
+                await storeDelete(`challenge:${STORE_VERSION}:${uid}`);
                 return null;
             }
             return data;
@@ -261,7 +263,7 @@ export function createGuard(options = {}) {
         if (!data) return {ok: false, reason: 'no_challenge'};
         const answer = String(text == null ? '' : text).trim();
         if (answer === data.answer) {
-            await storeDelete(`challenge:${uid}`);
+            await storeDelete(`challenge:${STORE_VERSION}:${uid}`);
             await markVerified(uid);
             return {ok: true};
         }

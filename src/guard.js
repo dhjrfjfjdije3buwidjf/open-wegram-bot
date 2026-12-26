@@ -1,16 +1,19 @@
 /**
  * Open Wegram Bot - 轻量防护模块
- * 提供黑名单、限速与轻量人机验证，尽量保持零依赖与无状态部署兼容。
+ * 提供黑名单、限速、挑战式人机验证与刷屏检测，尽量保持零依赖与无状态部署兼容。
  *
  * 说明：
  * - 黑名单来自环境变量 BLACKLIST（逗号/空格/分号分隔的 UID 列表）。
- * - 限速与验证状态优先写入 Cache API（Cloudflare Workers 可用），
+ * - 限速、验证与挑战状态优先写入 Cache API（Cloudflare Workers 可用），
  *   其余平台自动降级为进程内存存储，属于尽力而为的轻量防护。
  */
 
 const MAX_MEMORY_ENTRIES = 5000;
 const DEFAULT_VERIFY_TTL_HOURS = 24;
 const VERIFY_PROMPT_COOLDOWN_MS = 30 * 1000;
+const CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const SPAM_REPEAT_WINDOW_MS = 60 * 1000;
+const SPAM_REPEAT_LIMIT = 3;
 const VERIFY_CALLBACK_PREFIX = 'verify:';
 const VERIFY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -84,6 +87,18 @@ async function storeSet(key, value, ttlMs) {
     pruneMemory();
 }
 
+async function storeDelete(key) {
+    const cache = getCache();
+    if (cache) {
+        try {
+            await cache.delete(cacheKey(key));
+        } catch (e) {
+            // 忽略缓存删除异常
+        }
+    }
+    memoryStore.delete(key);
+}
+
 export function parseBlacklist(raw) {
     const set = new Set();
     String(raw || '')
@@ -99,6 +114,17 @@ function toInt(value, fallback) {
     return Number.isFinite(n) ? n : fallback;
 }
 
+function makeChallenge() {
+    const a = 2 + Math.floor(Math.random() * 8);
+    const b = 2 + Math.floor(Math.random() * 8);
+    const multiply = Math.random() < 0.5;
+    const answer = multiply ? a * b : a + b;
+    return {
+        question: `${a} ${multiply ? '×' : '+'} ${b} = ?`,
+        answer: String(answer)
+    };
+}
+
 export function createGuard(options = {}) {
     const blacklist = options.blacklist instanceof Set
         ? options.blacklist
@@ -107,54 +133,57 @@ export function createGuard(options = {}) {
     const verifyEnabled = options.verifyEnabled !== false;
     const verifyTtlMs = Math.max(1, toInt(options.verifyTtlHours, DEFAULT_VERIFY_TTL_HOURS)) * 60 * 60 * 1000;
 
-    const rateLimitMax = Math.max(0, toInt(options.rateLimitMax, 10));
+    const rateLimitMax = Math.max(0, toInt(options.rateLimitMax, 5));
     const rateLimitWindowMs = Math.max(1, toInt(options.rateLimitWindow, 60)) * 1000;
     const globalRateLimitMax = Math.max(0, toInt(options.globalRateLimitMax, 200));
 
     const signingSecret = String(options.signingSecret || 'wegram-verify-secret');
 
-    // 滑动窗口记录：uid -> 时间戳数组
-    const userWindows = new Map();
-    const globalWindow = [];
     // 验证提示节流：uid -> 上次提示时间
     const promptTimes = new Map();
     // 限速提示节流：uid -> 上次提示时间
     const ratePromptTimes = new Map();
+    // 刷屏检测：uid -> {text, count, ts}
+    const recentTexts = new Map();
+    // 内存降级用的滑动窗口
+    const memoryWindows = new Map();
+    let memoryGlobalWindow = [];
 
-    function pruneTimestamps(list, now) {
-        while (list.length && now - list[0] > rateLimitWindowMs) {
-            list.shift();
+    async function readWindow(key) {
+        const raw = await storeGet(key);
+        if (!raw) return [];
+        try {
+            const list = JSON.parse(raw);
+            return Array.isArray(list) ? list : [];
+        } catch (e) {
+            return [];
         }
     }
 
-    function checkRateLimit(uid) {
+    async function checkRateLimit(uid) {
         const now = Date.now();
         const uidKey = String(uid);
 
         if (rateLimitMax > 0) {
-            let list = userWindows.get(uidKey);
-            if (!list) {
-                list = [];
-                userWindows.set(uidKey, list);
-            }
-            pruneTimestamps(list, now);
+            const key = `rate:user:${uidKey}`;
+            const raw = await readWindow(key);
+            const list = raw.filter(t => now - t < rateLimitWindowMs);
             if (list.length >= rateLimitMax) {
                 return {allowed: false, reason: 'user'};
             }
             list.push(now);
-            if (userWindows.size > MAX_MEMORY_ENTRIES) {
-                userWindows.delete(userWindows.keys().next().value);
-            }
+            await storeSet(key, JSON.stringify(list), rateLimitWindowMs);
         }
 
         if (globalRateLimitMax > 0) {
-            while (globalWindow.length && now - globalWindow[0] > rateLimitWindowMs) {
-                globalWindow.shift();
-            }
-            if (globalWindow.length >= globalRateLimitMax) {
+            const key = 'rate:global';
+            const raw = await readWindow(key);
+            const list = raw.filter(t => now - t < rateLimitWindowMs);
+            if (list.length >= globalRateLimitMax) {
                 return {allowed: false, reason: 'global'};
             }
-            globalWindow.push(now);
+            list.push(now);
+            await storeSet(key, JSON.stringify(list), rateLimitWindowMs);
         }
 
         return {allowed: true};
@@ -200,6 +229,60 @@ export function createGuard(options = {}) {
             promptTimes.delete(promptTimes.keys().next().value);
         }
         return true;
+    }
+
+    async function startChallenge(uid) {
+        const challenge = makeChallenge();
+        await storeSet(
+            `challenge:${uid}`,
+            JSON.stringify({answer: challenge.answer, expires: Date.now() + CHALLENGE_TTL_MS}),
+            CHALLENGE_TTL_MS
+        );
+        return challenge.question;
+    }
+
+    async function getChallenge(uid) {
+        const raw = await storeGet(`challenge:${uid}`);
+        if (!raw) return null;
+        try {
+            const data = JSON.parse(raw);
+            if (!data || !data.answer || data.expires < Date.now()) {
+                await storeDelete(`challenge:${uid}`);
+                return null;
+            }
+            return data;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    async function verifyChallenge(uid, text) {
+        const data = await getChallenge(uid);
+        if (!data) return {ok: false, reason: 'no_challenge'};
+        const answer = String(text == null ? '' : text).trim();
+        if (answer === data.answer) {
+            await storeDelete(`challenge:${uid}`);
+            await markVerified(uid);
+            return {ok: true};
+        }
+        return {ok: false, reason: 'wrong'};
+    }
+
+    function isRepeatedSpam(uid, text) {
+        if (!text) return false;
+        const key = String(uid);
+        const now = Date.now();
+        const entry = recentTexts.get(key);
+        if (entry && entry.text === text && now - entry.ts < SPAM_REPEAT_WINDOW_MS) {
+            entry.count += 1;
+            entry.ts = now;
+            return entry.count >= SPAM_REPEAT_LIMIT;
+        }
+        recentTexts.set(key, {text, count: 1, ts: now});
+        if (recentTexts.size > MAX_MEMORY_ENTRIES) {
+            recentTexts.delete(recentTexts.keys().next().value);
+        }
+        return false;
     }
 
     async function sign(payload) {
@@ -252,6 +335,10 @@ export function createGuard(options = {}) {
         isVerified,
         markVerified,
         shouldPromptVerify,
+        startChallenge,
+        getChallenge,
+        verifyChallenge,
+        isRepeatedSpam,
         createVerifyToken,
         verifyToken,
         verifyEnabled

@@ -47,7 +47,7 @@ test('黑名单用户消息被丢弃', async () => {
     assert.equal(calls.length, 0);
 });
 
-test('未验证用户收到验证按钮且消息不转发', async () => {
+test('未验证用户收到算式题且消息不转发', async () => {
     const calls = mockFetch();
     const guard = createGuard({signingSecret: SECRET});
     const res = await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
@@ -55,34 +55,62 @@ test('未验证用户收到验证按钮且消息不转发', async () => {
     assert.equal(calls.length, 1);
     assert.match(calls[0].url, /sendMessage$/);
     assert.equal(calls[0].body.chat_id, 456);
-    const token = calls[0].body.reply_markup.inline_keyboard[0][0].callback_data;
-    assert.match(token, /^verify:/);
+    assert.match(calls[0].body.text, /\d+ [×+] \d+ = \?/);
 });
 
-test('点击验证按钮后标记已验证并允许转发', async () => {
+test('回复正确答案后通过验证并允许转发', async () => {
     const calls = mockFetch();
     const guard = createGuard({signingSecret: SECRET});
-    const token = await guard.createVerifyToken('456');
 
-    const callbackRes = await handleWebhook(makeRequest({
+    await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
+    calls.length = 0;
+
+    const challenge = await guard.getChallenge('456');
+    assert.ok(challenge);
+
+    const res = await handleWebhook(makeRequest(makeMessage('456', challenge.answer)), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(res.status, 200);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /sendMessage$/);
+    assert.match(calls[0].body.text, /验证通过/);
+    assert.equal(await guard.isVerified('456'), true);
+
+    calls.length = 0;
+    const res2 = await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(res2.status, 200);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /copyMessage$/);
+    assert.equal(calls[0].body.chat_id, Number(OWNER));
+});
+
+test('回复错误答案不会通过验证', async () => {
+    const calls = mockFetch();
+    const guard = createGuard({signingSecret: SECRET});
+    await handleWebhook(makeRequest(makeMessage('457', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
+    calls.length = 0;
+
+    const res = await handleWebhook(makeRequest(makeMessage('457', '999999')), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(res.status, 200);
+    assert.equal(await guard.isVerified('457'), false);
+    assert.equal(calls.some(c => c.url.endsWith('/copyMessage')), false);
+});
+
+test('点击旧验证按钮不再通过验证', async () => {
+    const calls = mockFetch();
+    const guard = createGuard({signingSecret: SECRET});
+    const token = await guard.createVerifyToken('458');
+
+    const res = await handleWebhook(makeRequest({
         update_id: 2,
         callback_query: {
             id: 'cb1',
             data: token,
-            message: {message_id: 20, chat: {id: 456}}
+            message: {message_id: 20, chat: {id: 458}}
         }
     }), OWNER, BOT_TOKEN, SECRET, guard);
-    assert.equal(callbackRes.status, 200);
-    assert.equal(calls.some(c => c.url.endsWith('/answerCallbackQuery')), true);
-    assert.equal(calls.some(c => c.url.endsWith('/editMessageText')), true);
-    assert.equal(await guard.isVerified('456'), true);
-
-    calls.length = 0;
-    const res = await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
     assert.equal(res.status, 200);
-    assert.equal(calls.length, 1);
-    assert.match(calls[0].url, /copyMessage$/);
-    assert.equal(calls[0].body.chat_id, Number(OWNER));
+    assert.equal(await guard.isVerified('458'), false);
+    assert.equal(calls.some(c => c.url.endsWith('/answerCallbackQuery')), true);
 });
 
 test('限速超限后消息被丢弃且只提示一次', async () => {
@@ -97,6 +125,16 @@ test('限速超限后消息被丢弃且只提示一次', async () => {
     assert.equal(calls.length, 1);
     assert.match(calls[0].url, /sendMessage$/);
     assert.match(calls[0].body.text, /频繁/);
+});
+
+test('重复内容刷屏被丢弃', async () => {
+    const calls = mockFetch();
+    const guard = createGuard({verifyEnabled: false, rateLimitMax: 0, globalRateLimitMax: 0});
+    for (let i = 0; i < 3; i++) {
+        await handleWebhook(makeRequest(makeMessage('888', '买我的广告')), OWNER, BOT_TOKEN, SECRET, guard);
+    }
+    // 前两条转发，第三条被刷屏检测丢弃
+    assert.equal(calls.filter(c => c.url.endsWith('/copyMessage')).length, 2);
 });
 
 test('主人回复转发消息不受验证与限速限制', async () => {

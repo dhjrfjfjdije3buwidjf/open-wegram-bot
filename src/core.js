@@ -106,17 +106,11 @@ export async function handleUninstall(botToken, secretToken) {
     }
 }
 
-async function sendVerifyPrompt(botToken, chatId, guard) {
-    const token = await guard.createVerifyToken(chatId);
+async function sendVerifyPrompt(botToken, chatId, question) {
     return postToTelegramApi(botToken, 'sendMessage', {
         chat_id: chatId,
-        text: '为防骚扰，请先点击下方按钮完成验证。',
-        reply_markup: {
-            inline_keyboard: [[{
-                text: '✅ 我是人类',
-                callback_data: token
-            }]]
-        }
+        text: `为防骚扰，请回复下面算式的结果完成验证：\n\n${question}`,
+        reply_markup: {force_reply: true, selective: true}
     });
 }
 
@@ -130,26 +124,10 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
     if (update.callback_query) {
         const callback = update.callback_query;
         try {
-            const result = await guard.verifyToken(callback.data);
-            if (result.ok) {
-                await guard.markVerified(result.uid);
-                await postToTelegramApi(botToken, 'answerCallbackQuery', {
-                    callback_query_id: callback.id,
-                    text: '验证成功，现在可以发送消息了。'
-                });
-                if (callback.message) {
-                    await postToTelegramApi(botToken, 'editMessageText', {
-                        chat_id: callback.message.chat.id,
-                        message_id: callback.message.message_id,
-                        text: '✅ 验证通过，现在可以发送消息了。'
-                    });
-                }
-            } else {
-                await postToTelegramApi(botToken, 'answerCallbackQuery', {
-                    callback_query_id: callback.id,
-                    text: '验证已失效，请重新发送消息获取新的验证按钮。'
-                });
-            }
+            await postToTelegramApi(botToken, 'answerCallbackQuery', {
+                callback_query_id: callback.id,
+                text: '验证方式已升级，请直接回复机器人给出的算式答案。'
+            });
         } catch (error) {
             console.error('Error handling callback query:', error);
         }
@@ -190,7 +168,7 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
         }
 
         // 限速检查
-        const rate = guard.checkRateLimit(senderUid);
+        const rate = await guard.checkRateLimit(senderUid);
         if (!rate.allowed) {
             if (rate.reason === 'user' && guard.shouldNotifyRateLimit(senderUid)) {
                 await postToTelegramApi(botToken, 'sendMessage', {
@@ -201,18 +179,32 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
             return new Response('OK');
         }
 
-        if ("/start" === message.text) {
-            if (!(await guard.isVerified(senderUid)) && guard.shouldPromptVerify(senderUid)) {
-                await sendVerifyPrompt(botToken, sender.id, guard);
+        // 挑战式人机验证：未验证用户必须回复算式答案
+        if (!(await guard.isVerified(senderUid))) {
+            const challenge = await guard.getChallenge(senderUid);
+            if (challenge) {
+                const result = await guard.verifyChallenge(senderUid, message.text);
+                if (result.ok) {
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: sender.id,
+                        text: '✅ 验证通过，现在可以发送消息了。'
+                    });
+                    return new Response('OK');
+                }
+            }
+            if (guard.shouldPromptVerify(senderUid)) {
+                const question = await guard.startChallenge(senderUid);
+                await sendVerifyPrompt(botToken, sender.id, question);
             }
             return new Response('OK');
         }
 
-        // 轻量人机验证
-        if (!(await guard.isVerified(senderUid))) {
-            if (guard.shouldPromptVerify(senderUid)) {
-                await sendVerifyPrompt(botToken, sender.id, guard);
-            }
+        if ("/start" === message.text) {
+            return new Response('OK');
+        }
+
+        // 重复内容刷屏检测
+        if (guard.isRepeatedSpam(senderUid, message.text)) {
             return new Response('OK');
         }
 

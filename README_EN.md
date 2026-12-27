@@ -238,8 +238,24 @@ The project includes lightweight anti-spam protection: a blacklist, rate limitin
 
 Verification flow: a first-time user receives a random arithmetic question (e.g. `7 × 6 = ?`) and must reply with the correct answer before their messages are forwarded to you. Unverified and blacklisted users' messages are dropped. Simply clicking a button does not pass verification, and a user sending the same text more than 3 times within 60 seconds is treated as spam and dropped.
 
+### Blacklist Admin Panel 🛡️
+
+Open the blacklist admin panel at (replace with your domain, prefix and SECRET_TOKEN):
+
+```
+https://your-worker-url/YOUR_PREFIX/admin?token=YOUR_SECRET_TOKEN
+```
+
+The panel lets you block/unblock UIDs manually and shows dynamic blacklist entries separately from the static `BLACKLIST` environment variable list.
+
+You can also manage the blacklist directly in Telegram by sending commands to your bot:
+
+- `/block <UID>`: block a user (or reply to a forwarded message with `/block` to block the original sender)
+- `/unblock <UID>`: unblock a user (also works as a reply to a forwarded message)
+- `/blacklist`: show the current blacklist
+
 > [!NOTE]
-> Verification and rate limit state prefer the Cloudflare Cache API and fall back to in-memory storage on other platforms. This is best-effort protection: on cold starts or across different worker instances, a user may need to answer the verification question again.
+> Verification, rate limit and dynamic blacklist state prefer the Cloudflare Cache API and fall back to in-memory storage on other platforms. This is best-effort protection: on cold starts or across different worker instances, a user may need to answer the verification question again.
 
 ## 🔒 Security Notes
 

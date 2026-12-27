@@ -209,6 +209,58 @@ export function createGuard(options = {}) {
         return blacklist.has(String(uid));
     }
 
+    async function getDynamicBlacklist() {
+        const raw = await storeGet(`blacklist:${STORE_VERSION}`);
+        if (!raw) return [];
+        try {
+            const list = JSON.parse(raw);
+            return Array.isArray(list) ? list.map(String) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    async function saveDynamicBlacklist(list) {
+        const unique = [...new Set(list.map(String).map(s => s.trim()).filter(Boolean))];
+        await storeSet(`blacklist:${STORE_VERSION}`, JSON.stringify(unique), 365 * 24 * 60 * 60 * 1000);
+        return unique;
+    }
+
+    async function isBlacklistedAsync(uid) {
+        const uidKey = String(uid);
+        if (blacklist.has(uidKey)) return true;
+        const dynamic = await getDynamicBlacklist();
+        return dynamic.includes(uidKey);
+    }
+
+    async function addBlacklist(uid) {
+        const uidKey = String(uid || '').trim();
+        if (!uidKey) return null;
+        const dynamic = await getDynamicBlacklist();
+        if (!dynamic.includes(uidKey)) {
+            dynamic.push(uidKey);
+            await saveDynamicBlacklist(dynamic);
+        }
+        return uidKey;
+    }
+
+    async function removeBlacklist(uid) {
+        const uidKey = String(uid || '').trim();
+        const dynamic = await getDynamicBlacklist();
+        const next = dynamic.filter(item => item !== uidKey);
+        if (next.length !== dynamic.length) {
+            await saveDynamicBlacklist(next);
+        }
+        return uidKey;
+    }
+
+    async function listBlacklist() {
+        return {
+            static: [...blacklist],
+            dynamic: await getDynamicBlacklist()
+        };
+    }
+
     async function isVerified(uid) {
         if (!verifyEnabled) return true;
         const value = await storeGet(`verified:${STORE_VERSION}:${uid}`);
@@ -332,6 +384,10 @@ export function createGuard(options = {}) {
 
     return {
         isBlacklisted,
+        isBlacklistedAsync,
+        addBlacklist,
+        removeBlacklist,
+        listBlacklist,
         checkRateLimit,
         shouldNotifyRateLimit,
         isVerified,

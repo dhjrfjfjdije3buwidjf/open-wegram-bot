@@ -4,6 +4,7 @@
  */
 
 import {createGuard, parseBlacklist} from './guard.js';
+import {renderAdminPage} from './admin.js';
 
 // 复用 guard 实例，保证限速计数在同一实例内跨请求生效
 let cachedGuard = null;
@@ -114,6 +115,66 @@ async function sendVerifyPrompt(botToken, chatId, question) {
     });
 }
 
+function extractSenderUid(reply) {
+    const rm = reply && reply.reply_markup;
+    if (!rm || !rm.inline_keyboard || rm.inline_keyboard.length === 0) return null;
+    const button = rm.inline_keyboard[0][0];
+    if (!button) return null;
+    if (button.callback_data) return String(button.callback_data);
+    if (button.url) return (button.url.split('tg://user?id=')[1] || null);
+    return null;
+}
+
+async function handleAdmin(request, url, path, prefix, secretToken, guard) {
+    const noStoreHeaders = {'Cache-Control': 'no-store'};
+
+    if (!secretToken) {
+        return new Response('Admin panel is disabled: SECRET_TOKEN is not configured.', {status: 403});
+    }
+    const token = url.searchParams.get('token') || request.headers.get('X-Admin-Token') || '';
+    if (token !== secretToken) {
+        return new Response('Unauthorized', {status: 401});
+    }
+
+    const apiPattern = new RegExp(`^/${prefix}/admin/api/(list|block|unblock)$`);
+    const apiMatch = path.match(apiPattern);
+    if (apiMatch) {
+        const action = apiMatch[1];
+        try {
+            if (action === 'list') {
+                const data = await guard.listBlacklist();
+                return new Response(JSON.stringify(data), {headers: {'Content-Type': 'application/json', ...noStoreHeaders}});
+            }
+            if (request.method !== 'POST') {
+                return new Response(JSON.stringify({success: false, message: 'Method Not Allowed'}), {status: 405, headers: {'Content-Type': 'application/json', ...noStoreHeaders}});
+            }
+            let body = {};
+            try {
+                body = await request.json();
+            } catch (e) {
+                body = {};
+            }
+            const uid = String(body.uid || '').trim();
+            if (!uid) {
+                return new Response(JSON.stringify({success: false, message: '请输入 UID'}), {status: 400, headers: {'Content-Type': 'application/json', ...noStoreHeaders}});
+            }
+            if (action === 'block') {
+                await guard.addBlacklist(uid);
+            } else {
+                await guard.removeBlacklist(uid);
+            }
+            const data = await guard.listBlacklist();
+            return new Response(JSON.stringify({success: true, ...data}), {headers: {'Content-Type': 'application/json', ...noStoreHeaders}});
+        } catch (error) {
+            return new Response(JSON.stringify({success: false, message: error.message}), {status: 500, headers: {'Content-Type': 'application/json', ...noStoreHeaders}});
+        }
+    }
+
+    return new Response(renderAdminPage(prefix), {
+        headers: {'Content-Type': 'text/html; charset=utf-8', ...noStoreHeaders}
+    });
+}
+
 export async function handleWebhook(request, ownerUid, botToken, secretToken, guard) {
     if (secretToken !== request.headers.get('X-Telegram-Bot-Api-Secret-Token')) {
         return new Response('Unauthorized', {status: 401});
@@ -141,19 +202,66 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
     const message = update.message;
     const reply = message.reply_to_message;
     try {
-        if (reply && message.chat.id.toString() === ownerUid) {
-            const rm = reply.reply_markup;
-            if (rm && rm.inline_keyboard && rm.inline_keyboard.length > 0) {
-                let senderUid = rm.inline_keyboard[0][0].callback_data;
-                if (!senderUid) {
-                    senderUid = rm.inline_keyboard[0][0].url.split('tg://user?id=')[1];
-                }
+        // 主人消息：支持黑名单命令与回复转发消息
+        if (message.chat.id.toString() === ownerUid) {
+            const text = (message.text || '').trim();
+            const parts = text.split(/\s+/);
+            const command = parts[0];
+            let targetUid = parts[1] || extractSenderUid(reply);
 
-                await postToTelegramApi(botToken, 'copyMessage', {
-                    chat_id: parseInt(senderUid),
-                    from_chat_id: message.chat.id,
-                    message_id: message.message_id
+            if (command === '/block' || command === '/ban') {
+                if (!targetUid) {
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: message.chat.id,
+                        text: '用法：/block <UID>，或回复转发消息发送 /block'
+                    });
+                } else {
+                    await guard.addBlacklist(targetUid);
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: message.chat.id,
+                        text: `已封禁用户：${targetUid}`
+                    });
+                }
+                return new Response('OK');
+            }
+
+            if (command === '/unblock' || command === '/unban') {
+                if (!targetUid) {
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: message.chat.id,
+                        text: '用法：/unblock <UID>，或回复转发消息发送 /unblock'
+                    });
+                } else {
+                    await guard.removeBlacklist(targetUid);
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: message.chat.id,
+                        text: `已解除封禁：${targetUid}`
+                    });
+                }
+                return new Response('OK');
+            }
+
+            if (command === '/blacklist') {
+                const data = await guard.listBlacklist();
+                const lines = [];
+                if (data.dynamic.length) lines.push(`动态黑名单：${data.dynamic.join(', ')}`);
+                if (data.static.length) lines.push(`静态黑名单：${data.static.join(', ')}`);
+                await postToTelegramApi(botToken, 'sendMessage', {
+                    chat_id: message.chat.id,
+                    text: lines.length ? lines.join('\n') : '黑名单为空'
                 });
+                return new Response('OK');
+            }
+
+            if (reply) {
+                const senderUid = extractSenderUid(reply);
+                if (senderUid) {
+                    await postToTelegramApi(botToken, 'copyMessage', {
+                        chat_id: parseInt(senderUid),
+                        from_chat_id: message.chat.id,
+                        message_id: message.message_id
+                    });
+                }
             }
 
             return new Response('OK');
@@ -163,7 +271,7 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
         const senderUid = sender.id.toString();
 
         // 黑名单用户直接丢弃
-        if (guard.isBlacklisted(senderUid)) {
+        if (await guard.isBlacklistedAsync(senderUid)) {
             return new Response('OK');
         }
 
@@ -251,8 +359,13 @@ export async function handleRequest(request, config) {
     const INSTALL_PATTERN = new RegExp(`^/${prefix}/install/([^/]+)/([^/]+)$`);
     const UNINSTALL_PATTERN = new RegExp(`^/${prefix}/uninstall/([^/]+)$`);
     const WEBHOOK_PATTERN = new RegExp(`^/${prefix}/webhook/([^/]+)/([^/]+)$`);
+    const ADMIN_PATTERN = new RegExp(`^/${prefix}/admin(?:/api/(?:list|block|unblock))?$`);
 
     let match;
+
+    if (match = path.match(ADMIN_PATTERN)) {
+        return handleAdmin(request, url, path, prefix, secretToken, guard);
+    }
 
     if (match = path.match(INSTALL_PATTERN)) {
         return handleInstall(request, match[1], match[2], prefix, secretToken);

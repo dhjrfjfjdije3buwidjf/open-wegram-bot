@@ -251,6 +251,7 @@ The panel lets you block/unblock UIDs manually and shows dynamic blacklist entri
 You can also manage the blacklist directly in Telegram by sending commands to your bot:
 
 - `/block <UID>`: block a user (or reply to a forwarded message with `/block` to block the original sender)
+- Forwarded messages include a "🚫 Block this user" button for one-tap blocking
 - `/unblock <UID>`: unblock a user (also works as a reply to a forwarded message)
 - `/blacklist`: show the current blacklist
 

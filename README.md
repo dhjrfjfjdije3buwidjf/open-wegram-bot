@@ -256,6 +256,7 @@ https://your-worker-url/YOUR_PREFIX/admin?token=YOUR_SECRET_TOKEN
 也可以直接在 Telegram 中给自己的机器人发送命令管理黑名单：
 
 - `/block <UID>`：封禁用户（也可以直接回复一条转发消息发送 `/block`，自动封禁原发送者）
+- 转发消息自带「🚫 封禁该用户」按钮，点一下即可封禁该发送者
 - `/unblock <UID>`：解除封禁（同样支持回复转发消息使用）
 - `/blacklist`：查看当前黑名单列表
 

@@ -184,11 +184,37 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
 
     if (update.callback_query) {
         const callback = update.callback_query;
+        const data = callback.data || '';
         try {
-            await postToTelegramApi(botToken, 'answerCallbackQuery', {
-                callback_query_id: callback.id,
-                text: '验证方式已升级，请直接回复机器人给出的算式答案。'
-            });
+            if (data.startsWith('block:') && callback.message && callback.message.chat.id.toString() === ownerUid) {
+                const targetUid = data.slice('block:'.length).trim();
+                if (targetUid) {
+                    await guard.addBlacklist(targetUid);
+                    await postToTelegramApi(botToken, 'answerCallbackQuery', {
+                        callback_query_id: callback.id,
+                        text: `已封禁用户：${targetUid}`
+                    });
+                    await postToTelegramApi(botToken, 'editMessageReplyMarkup', {
+                        chat_id: callback.message.chat.id,
+                        message_id: callback.message.message_id,
+                        reply_markup: {
+                            inline_keyboard: [[{
+                                text: `🚫 已封禁 ${targetUid}`,
+                                callback_data: 'noop'
+                            }]]
+                        }
+                    });
+                }
+            } else if (data === 'noop') {
+                await postToTelegramApi(botToken, 'answerCallbackQuery', {
+                    callback_query_id: callback.id
+                });
+            } else {
+                await postToTelegramApi(botToken, 'answerCallbackQuery', {
+                    callback_query_id: callback.id,
+                    text: '验证方式已升级，请直接回复机器人给出的算式答案。'
+                });
+            }
         } catch (error) {
             console.error('Error handling callback query:', error);
         }
@@ -322,6 +348,9 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
             const ik = [[{
                 text: `🔏 From: ${senderName} (${senderUid})`,
                 callback_data: senderUid,
+            }], [{
+                text: '🚫 封禁该用户',
+                callback_data: `block:${senderUid}`,
             }]];
 
             if (withUrl) {

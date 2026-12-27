@@ -120,3 +120,28 @@ test('主人回复转发消息发送 /block 可封禁原发送者', async () => 
     assert.equal(await guard.isBlacklistedAsync('666777'), true);
     assert.equal(calls.some(c => c.url.endsWith('/copyMessage')), false);
 });
+
+test('转发消息带封禁按钮，点击后封禁该用户', async () => {
+    const calls = mockFetch();
+    const guard = createGuard({verifyEnabled: false});
+
+    await handleWebhook(makeRequest(makeMessage('777888', '广告')), OWNER, BOT_TOKEN, SECRET, guard);
+    const copy = calls.find(c => c.url.endsWith('/copyMessage'));
+    assert.ok(copy);
+    const keyboard = copy.body.reply_markup.inline_keyboard;
+    assert.equal(keyboard[1][0].text, '🚫 封禁该用户');
+    assert.equal(keyboard[1][0].callback_data, 'block:777888');
+
+    calls.length = 0;
+    await handleWebhook(makeRequest({
+        update_id: 4,
+        callback_query: {
+            id: 'cb-block',
+            data: 'block:777888',
+            message: {message_id: 40, chat: {id: Number(OWNER)}}
+        }
+    }), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(await guard.isBlacklistedAsync('777888'), true);
+    assert.equal(calls.some(c => c.url.endsWith('/answerCallbackQuery')), true);
+    assert.equal(calls.some(c => c.url.endsWith('/editMessageReplyMarkup')), true);
+});

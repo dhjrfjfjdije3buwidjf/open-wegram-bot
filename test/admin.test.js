@@ -99,8 +99,7 @@ test('主人发送 /block 命令封禁用户后，该用户消息被丢弃', asy
     assert.equal(await guard.isBlacklistedAsync('444555'), false);
 });
 
-test('主人回复转发消息发送 /block 可封禁原发送者', async () => {
-    const calls = mockFetch();
+test('主人回复转发消息发送 /block 可封禁原发送者', async () => {    const calls = mockFetch();
     const guard = createGuard({verifyEnabled: false});
     const update = {
         update_id: 3,
@@ -144,4 +143,25 @@ test('转发消息带封禁按钮，点击后封禁该用户', async () => {
     assert.equal(await guard.isBlacklistedAsync('777888'), true);
     assert.equal(calls.some(c => c.url.endsWith('/answerCallbackQuery')), true);
     assert.equal(calls.some(c => c.url.endsWith('/editMessageReplyMarkup')), true);
+});
+
+test('主人发送 /mimi new 生成随机邀请码，/mimi list 可查看', async () => {
+    const calls = mockFetch();
+    const guard = createGuard({verifyEnabled: false});
+
+    await handleWebhook(makeRequest(makeMessage(OWNER, '/mimi new')), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].body.text, /新邀请码：/);
+    const code = calls[0].body.text.match(/新邀请码：([A-Z0-9]+)/)[1];
+    assert.equal(code.length, 10);
+    assert.equal((await guard.getInviteCodes()).includes(code), true);
+
+    calls.length = 0;
+    await handleWebhook(makeRequest(makeMessage(OWNER, '/mimi list')), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].body.text, new RegExp(code));
+
+    // 撤销邀请码
+    await handleWebhook(makeRequest(makeMessage(OWNER, `/mimi revoke ${code}`)), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal((await guard.getInviteCodes()).includes(code), false);
 });

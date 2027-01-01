@@ -127,6 +127,13 @@ function makeChallenge() {
     };
 }
 
+function randomInviteCode(length = 10) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = new Uint8Array(length);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => chars[b % chars.length]).join('');
+}
+
 export function createGuard(options = {}) {
     const blacklist = options.blacklist instanceof Set
         ? options.blacklist
@@ -261,6 +268,54 @@ export function createGuard(options = {}) {
         };
     }
 
+    async function getInviteCodes() {
+        const raw = await storeGet(`invites:${STORE_VERSION}`);
+        if (!raw) return [];
+        try {
+            const list = JSON.parse(raw);
+            return Array.isArray(list) ? list.map(String) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    async function saveInviteCodes(list) {
+        const unique = [...new Set(list.map(s => String(s).trim().toUpperCase()).filter(Boolean))];
+        await storeSet(`invites:${STORE_VERSION}`, JSON.stringify(unique), 365 * 24 * 60 * 60 * 1000);
+        return unique;
+    }
+
+    async function createInviteCode() {
+        const codes = await getInviteCodes();
+        let code = randomInviteCode();
+        while (codes.includes(code)) {
+            code = randomInviteCode();
+        }
+        codes.push(code);
+        await saveInviteCodes(codes);
+        return code;
+    }
+
+    async function revokeInviteCode(code) {
+        const target = String(code || '').trim().toUpperCase();
+        const codes = await getInviteCodes();
+        const next = codes.filter(item => item !== target);
+        if (next.length !== codes.length) {
+            await saveInviteCodes(next);
+            return true;
+        }
+        return false;
+    }
+
+    async function verifyInviteCode(uid, code) {
+        const target = String(code || '').trim().toUpperCase();
+        if (!target) return false;
+        const codes = await getInviteCodes();
+        if (!codes.includes(target)) return false;
+        await markVerified(uid);
+        return true;
+    }
+
     async function isVerified(uid) {
         if (!verifyEnabled) return true;
         const value = await storeGet(`verified:${STORE_VERSION}:${uid}`);
@@ -388,6 +443,10 @@ export function createGuard(options = {}) {
         addBlacklist,
         removeBlacklist,
         listBlacklist,
+        createInviteCode,
+        getInviteCodes,
+        revokeInviteCode,
+        verifyInviteCode,
         checkRateLimit,
         shouldNotifyRateLimit,
         isVerified,

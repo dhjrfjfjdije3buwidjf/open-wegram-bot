@@ -236,7 +236,13 @@ The project includes lightweight anti-spam protection: a blacklist, rate limitin
 | `RATE_LIMIT_WINDOW` | `60` | Rate limit window length in seconds |
 | `GLOBAL_RATE_LIMIT_MAX` | `200` | Max messages handled globally per window; `0` disables |
 
-Verification flow: a first-time user receives a random arithmetic question (e.g. `7 × 6 = ?`) and must reply with the correct answer before their messages are forwarded to you. Unverified and blacklisted users' messages are dropped. Simply clicking a button does not pass verification, and a user sending the same text more than 3 times within 60 seconds is treated as spam and dropped.
+Verification flow: the bot stays silent by default. `/start` and ordinary messages receive no response and are not forwarded; only sending a valid invite code with `/mimi <code>` passes verification, after which that user's messages are forwarded to you. Unverified and blacklisted users' messages are silently dropped. A user sending the same text more than 3 times within 60 seconds is treated as spam and dropped.
+
+Invite codes are managed by the owner in a private chat with the bot:
+
+- `/mimi new`: generate a new random 10-character invite code
+- `/mimi list`: list all valid invite codes
+- `/mimi revoke <code>`: revoke an invite code
 
 ### Blacklist Admin Panel 🛡️
 

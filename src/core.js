@@ -107,14 +107,6 @@ export async function handleUninstall(botToken, secretToken) {
     }
 }
 
-async function sendVerifyPrompt(botToken, chatId, question) {
-    return postToTelegramApi(botToken, 'sendMessage', {
-        chat_id: chatId,
-        text: `为防骚扰，请回复下面算式的结果完成验证：\n\n${question}`,
-        reply_markup: {force_reply: true, selective: true}
-    });
-}
-
 function extractSenderUid(reply) {
     const rm = reply && reply.reply_markup;
     if (!rm || !rm.inline_keyboard || rm.inline_keyboard.length === 0) return null;
@@ -279,6 +271,43 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
                 return new Response('OK');
             }
 
+            if (command === '/mimi') {
+                const sub = (parts[1] || '').toLowerCase();
+                if (sub === 'new' || sub === 'create') {
+                    const code = await guard.createInviteCode();
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: message.chat.id,
+                        text: `新邀请码：${code}\n让好友发送：/mimi ${code}`
+                    });
+                } else if (sub === 'list') {
+                    const codes = await guard.getInviteCodes();
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: message.chat.id,
+                        text: codes.length ? `有效邀请码：\n${codes.join('\n')}` : '暂无邀请码，使用 /mimi new 生成'
+                    });
+                } else if (sub === 'revoke' || sub === 'delete') {
+                    const target = parts[2];
+                    if (!target) {
+                        await postToTelegramApi(botToken, 'sendMessage', {
+                            chat_id: message.chat.id,
+                            text: '用法：/mimi revoke <邀请码>'
+                        });
+                    } else {
+                        const removed = await guard.revokeInviteCode(target);
+                        await postToTelegramApi(botToken, 'sendMessage', {
+                            chat_id: message.chat.id,
+                            text: removed ? `已撤销邀请码：${target.toUpperCase()}` : `未找到邀请码：${target}`
+                        });
+                    }
+                } else {
+                    await postToTelegramApi(botToken, 'sendMessage', {
+                        chat_id: message.chat.id,
+                        text: '用法：\n/mimi new 生成邀请码\n/mimi list 查看邀请码\n/mimi revoke <邀请码> 撤销邀请码'
+                    });
+                }
+                return new Response('OK');
+            }
+
             if (reply) {
                 const senderUid = extractSenderUid(reply);
                 if (senderUid) {
@@ -304,7 +333,7 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
         // 限速检查
         const rate = await guard.checkRateLimit(senderUid);
         if (!rate.allowed) {
-            if (rate.reason === 'user' && guard.shouldNotifyRateLimit(senderUid)) {
+            if (rate.reason === 'user' && (await guard.isVerified(senderUid)) && guard.shouldNotifyRateLimit(senderUid)) {
                 await postToTelegramApi(botToken, 'sendMessage', {
                     chat_id: sender.id,
                     text: '消息发送过于频繁，请稍后再试。'
@@ -313,22 +342,18 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
             return new Response('OK');
         }
 
-        // 挑战式人机验证：未验证用户必须回复算式答案
+        // 邀请码验证：未验证用户保持静默，只有 /mimi <邀请码> 才能通过
         if (!(await guard.isVerified(senderUid))) {
-            const challenge = await guard.getChallenge(senderUid);
-            if (challenge) {
-                const result = await guard.verifyChallenge(senderUid, message.text);
-                if (result.ok) {
+            const text = message.text || '';
+            const mimiMatch = text.match(/^\/mimi(?:\s+(\S+))?$/i);
+            if (mimiMatch && mimiMatch[1]) {
+                const ok = await guard.verifyInviteCode(senderUid, mimiMatch[1]);
+                if (ok) {
                     await postToTelegramApi(botToken, 'sendMessage', {
                         chat_id: sender.id,
-                        text: '✅ 验证通过，现在可以发送消息了。'
+                        text: '✅ 验证成功，现在可以开始聊天了。'
                     });
-                    return new Response('OK');
                 }
-            }
-            if (guard.shouldPromptVerify(senderUid)) {
-                const question = await guard.startChallenge(senderUid);
-                await sendVerifyPrompt(botToken, sender.id, question);
             }
             return new Response('OK');
         }

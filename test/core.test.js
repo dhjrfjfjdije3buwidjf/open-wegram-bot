@@ -47,33 +47,29 @@ test('黑名单用户消息被丢弃', async () => {
     assert.equal(calls.length, 0);
 });
 
-test('未验证用户收到算式题且消息不转发', async () => {
+test('未验证用户发送 /start 和普通消息均静默不回应', async () => {
     const calls = mockFetch();
     const guard = createGuard({signingSecret: SECRET});
-    const res = await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
-    assert.equal(res.status, 200);
-    assert.equal(calls.length, 1);
-    assert.match(calls[0].url, /sendMessage$/);
-    assert.equal(calls[0].body.chat_id, 456);
-    assert.match(calls[0].body.text, /\d+ [×+] \d+ = \?/);
+    const res1 = await handleWebhook(makeRequest(makeMessage('456', '/start')), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(res1.status, 200);
+    assert.equal(calls.length, 0);
+
+    const res2 = await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(res2.status, 200);
+    assert.equal(calls.length, 0);
+    assert.equal(await guard.isVerified('456'), false);
 });
 
-test('回复正确答案后通过验证并允许转发', async () => {
+test('发送 /mimi <邀请码> 后通过验证并允许转发', async () => {
     const calls = mockFetch();
     const guard = createGuard({signingSecret: SECRET});
+    const code = await guard.createInviteCode();
 
-    await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
-    calls.length = 0;
-
-    const challenge = await guard.getChallenge('456');
-    assert.ok(challenge);
-
-    const res = await handleWebhook(makeRequest(makeMessage('456', challenge.answer)), OWNER, BOT_TOKEN, SECRET, guard);
-    assert.equal(res.status, 200);
+    await handleWebhook(makeRequest(makeMessage('456', `/mimi ${code}`)), OWNER, BOT_TOKEN, SECRET, guard);
+    assert.equal(await guard.isVerified('456'), true);
     assert.equal(calls.length, 1);
     assert.match(calls[0].url, /sendMessage$/);
-    assert.match(calls[0].body.text, /验证通过/);
-    assert.equal(await guard.isVerified('456'), true);
+    assert.match(calls[0].body.text, /验证成功/);
 
     calls.length = 0;
     const res2 = await handleWebhook(makeRequest(makeMessage('456', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
@@ -83,16 +79,15 @@ test('回复正确答案后通过验证并允许转发', async () => {
     assert.equal(calls[0].body.chat_id, Number(OWNER));
 });
 
-test('回复错误答案不会通过验证', async () => {
+test('错误邀请码不会通过验证且保持静默', async () => {
     const calls = mockFetch();
     const guard = createGuard({signingSecret: SECRET});
-    await handleWebhook(makeRequest(makeMessage('457', 'hello')), OWNER, BOT_TOKEN, SECRET, guard);
-    calls.length = 0;
+    await guard.createInviteCode();
 
-    const res = await handleWebhook(makeRequest(makeMessage('457', '999999')), OWNER, BOT_TOKEN, SECRET, guard);
+    const res = await handleWebhook(makeRequest(makeMessage('457', '/mimi WRONGCODE')), OWNER, BOT_TOKEN, SECRET, guard);
     assert.equal(res.status, 200);
     assert.equal(await guard.isVerified('457'), false);
-    assert.equal(calls.some(c => c.url.endsWith('/copyMessage')), false);
+    assert.equal(calls.length, 0);
 });
 
 test('点击旧验证按钮不再通过验证', async () => {

@@ -10,7 +10,7 @@
 
 const MAX_MEMORY_ENTRIES = 5000;
 // 存储键版本号：升级验证逻辑后递增，让旧的验证/挑战状态立即失效
-const STORE_VERSION = 'v2';
+const STORE_VERSION = 'v3';
 const DEFAULT_VERIFY_TTL_HOURS = 24;
 const VERIFY_PROMPT_COOLDOWN_MS = 30 * 1000;
 const CHALLENGE_TTL_MS = 10 * 60 * 1000;

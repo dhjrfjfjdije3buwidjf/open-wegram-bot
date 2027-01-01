@@ -358,7 +358,8 @@ export async function handleWebhook(request, ownerUid, botToken, secretToken, gu
             return new Response('OK');
         }
 
-        if ("/start" === message.text) {
+        // 非主人发送的任何命令都静默忽略
+        if ((message.text || '').trim().startsWith('/')) {
             return new Response('OK');
         }
 

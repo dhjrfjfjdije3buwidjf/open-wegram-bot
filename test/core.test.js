@@ -155,3 +155,15 @@ test('主人回复转发消息不受验证与限速限制', async () => {
     assert.match(calls[0].url, /copyMessage$/);
     assert.equal(calls[0].body.chat_id, 456);
 });
+
+test('非主人已验证用户发送任何命令都静默不转发', async () => {
+    const calls = mockFetch();
+    const guard = createGuard({});
+    await guard.markVerified('999111');
+
+    for (const text of ['/start', '/help', '/block', '/mimi new']) {
+        const res = await handleWebhook(makeRequest(makeMessage('999111', text)), OWNER, BOT_TOKEN, SECRET, guard);
+        assert.equal(res.status, 200);
+    }
+    assert.equal(calls.length, 0);
+});
